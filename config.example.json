@@ -1,58 +1,57 @@
 {
   "_comment": [
     "Copy to config.json and edit. config.json is gitignored.",
-    "Leave the API key out of this file -- export RUNPOD_API_KEY instead.",
-    "Find a valid gpu_type_id with: python3 run.py gpus"
+    "Account-level settings live here. What to RUN lives in jobs/<name>.json.",
+    "Never put tokens in this file. Export them:",
+    "  export RUNPOD_API_KEY=...   export LAMBDA_API_KEY=...   export HF_TOKEN=...",
+    "Find a valid gpu id with:  python3 run.py gpus --provider runpod|lambda"
   ],
+
+  "provider": "runpod",
+  "store": "ssh",
 
   "ssh_identity": "~/.ssh/id_ed25519",
-
   "provision_timeout": 900,
   "sshd_timeout": 300,
+  "instance_root": "/workspace",
 
-  "pod": {
-    "gpu_type_id": "NVIDIA RTX A4000",
+  "machine": {
+    "_note": "Default MachineReq. A job's `machine` block overrides any of these.",
+    "gpu": "NVIDIA RTX A4000",
     "gpu_count": 1,
-    "cloud": "COMMUNITY",
+    "regions": [],
     "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
-    "container_disk_gb": 30,
+    "disk_gb": 30,
     "volume_gb": 30,
     "volume_path": "/workspace",
-    "min_cuda_version": "12.1",
-    "ports": ["22/tcp"],
-    "env": {}
+    "min_cuda": "12.1"
   },
 
-  "paths": {
-    "local_repo": "~/code/decimate",
-    "local_out": "~/code/decimate/data",
-    "remote_repo": "/workspace/decimate",
-    "remote_data": "/workspace/decimate-data",
-    "remote_cache": "/workspace/.cache"
-  },
-
-  "data_uploads": [
-    {
-      "_note": "The CIFAR-10 archive torchvision reads. 178 MB, the bulk of the upload.",
-      "local": "~/code/decimate/data/raw/cifar-10-batches-py",
-      "remote": "raw/cifar-10-batches-py"
+  "providers": {
+    "runpod": {
+      "_note": "Places the GPU for you; no region needed. Tags travel as env vars.",
+      "cloud": "COMMUNITY",
+      "ports": ["22/tcp"],
+      "env": {}
     },
-    {
-      "_note": "The three CIFAR-10N label parquets. The embeddings file is the OUTPUT of this job -- excluding it keeps a stale 154 MB result from being uploaded just to be overwritten.",
-      "local": "~/code/decimate/data/cifar10n",
-      "remote": "cifar10n",
-      "excludes": ["embeddings*.parquet"]
+    "lambda": {
+      "_note": "Region is mandatory; `machine.regions` is a preference list, empty = any with capacity. ssh_key_name is the NAME registered on the account (exactly one is allowed).",
+      "ssh_key_name": "my-laptop",
+      "file_system_names": [],
+      "_gpu_note": "Lambda gpu ids look like gpu_1x_a100 or gpu_1x_h100_pcie; `podrun gpus --provider lambda` lists them."
     }
-  ],
+  },
 
-  "job": {
-    "dataset": "cifar10",
-    "manifest": "cifar10n/manifest.parquet",
-    "data_root": "raw",
-    "out": "cifar10n/embeddings.parquet",
-    "encoder": "dinov2_vitb14",
-    "batch_size": 256,
-    "amp": false,
-    "also_fetch": []
+  "stores": {
+    "ssh": {
+      "_note": "Today's behaviour: laptop is the source of truth. Inputs go up over ssh+tar, outputs come back the same way before the machine is released.",
+      "local_out": "~/code/decimate/data"
+    },
+    "hf": {
+      "_note": "Inputs are pulled by the instance from a dataset repo at a pinned revision; outputs and checkpoints are pushed to a bucket. Needs HF_TOKEN in your env.",
+      "bucket": "your-user/podrun",
+      "prefix": "runs",
+      "local_out": "~/podrun-out"
+    }
   }
 }

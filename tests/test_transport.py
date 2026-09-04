@@ -1,4 +1,4 @@
-"""Exercises podrun/remote.py's subprocess pipelines for real.
+"""Exercises podrun/core/transport.py's subprocess pipelines for real.
 
 `ssh` is replaced on PATH by tests/fakebin/ssh, which reproduces ssh's
 join-and-reparse argument handling, so quoting bugs surface here rather than
@@ -20,8 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 os.environ["PATH"] = f"{HERE / 'fakebin'}{os.pathsep}{os.environ['PATH']}"
 
-from podrun import job as jobmod          # noqa: E402
-from podrun.remote import Remote, RemoteError  # noqa: E402
+from podrun.core.transport import Remote, RemoteError  # noqa: E402
 
 REMOTE = Remote("localhost", 22, "root")
 
@@ -88,34 +87,10 @@ def test_download_of_a_missing_file_fails_loudly():
         raise AssertionError("downloading a nonexistent file must raise, not succeed silently")
 
 
-def test_second_upload_is_skipped_by_fingerprint():
-    with tempfile.TemporaryDirectory() as td:
-        src = Path(td) / "src"
-        src.mkdir()
-        (src / "a.parquet").write_bytes(b"A" * 32)
-        items = [{"local": str(src), "remote": "cifar10n"}]
-        rdata = str(Path(td) / "rd")
-
-        jobmod.upload_data(REMOTE, items, rdata)
-        marker = Path(rdata) / ".podrun-fingerprint"
-        assert marker.exists(), "first upload must leave a fingerprint"
-        first = marker.read_text()
-
-        jobmod.upload_data(REMOTE, items, rdata)  # must skip
-        assert marker.read_text() == first
-
-        # changing the data must break the cache key
-        (src / "a.parquet").write_bytes(b"B" * 5000)
-        jobmod.upload_data(REMOTE, items, rdata)
-        assert marker.read_text() != first
-
-
-def test_upload_data_refuses_missing_local_paths():
-    try:
-        jobmod.upload_data(REMOTE, [{"local": "/definitely/not/here", "remote": "x"}], "/tmp/rd")
-    except FileNotFoundError:
-        return
-    raise AssertionError("must refuse to start when a configured upload path is absent")
+# The fingerprint-skip and refuse-missing-paths behaviour that used to be
+# tested here moved with the code into the ssh store; see
+# tests/test_stores.py::test_ssh_stage_uploads_then_skips_then_forces and
+# ::test_ssh_stage_refuses_missing_local_paths_before_any_transfer (INV-17).
 
 
 if __name__ == "__main__":

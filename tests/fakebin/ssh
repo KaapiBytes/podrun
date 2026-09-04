@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Faithful stand-in for ssh, used by test_transport.py so the real subprocess
-# pipelines in podrun/remote.py can be exercised without a pod.
+# pipelines in podrun/core/transport.py can be exercised without a pod.
 #
 # The important detail: real ssh JOINS its remaining arguments with spaces and
 # hands the result to a shell on the far side, which re-parses them. A shim

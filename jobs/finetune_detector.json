@@ -1,0 +1,56 @@
+{
+  "_comment": [
+    "Illustrative detached training job (docs/execution-model.md, Job B).",
+    "Data comes from an HF dataset repo at a pinned revision, pulled by the instance; checkpoints and outputs go to an HF bucket.",
+    "The CLI returns as soon as the job is launched under nohup and the watchdog is confirmed running (INV-7).",
+    "train.py is expected to `from podrun.client import Run` and call run.heartbeat()/run.checkpoint() every checkpoint_every steps;",
+    "the watchdog terminates the machine on max_lifetime_min or when the heartbeat goes stale for idle_timeout_min regardless (INV-20)."
+  ],
+
+  "name": "finetune_detector",
+  "mode": "detached",
+
+  "code": {
+    "local": "~/code/detector",
+    "excludes": ["notebooks", "docs"]
+  },
+
+  "inputs": [
+    {
+      "_comment": "Revision is required: the SHA is the content-addressed cache key, so a second run on the same volume is a cache hit.",
+      "ref": "hf://datasets/example-org/coco-subset@3f1c9a2b7e4d5c6f8a9b0c1d2e3f4a5b6c7d8e9f/images",
+      "dest": "coco"
+    }
+  ],
+
+  "outputs": [
+    {"src": "model/final.safetensors", "ref": "runs/{run_id}/model/"},
+    {"src": "metrics.json", "ref": "runs/{run_id}/"}
+  ],
+
+  "setup": "pip install --no-cache-dir -e .",
+
+  "run": "python train.py --data \"$PODRUN_DATA/coco\" --out \"$PODRUN_OUT\" --epochs {epochs} --checkpoint-every {checkpoint_every}",
+
+  "verify": "test -s \"$PODRUN_OUT/model/final.safetensors\" && python -c \"import json; print(json.load(open('$PODRUN_OUT/metrics.json')))\"",
+
+  "env": {
+    "PODRUN_REQUIRE_CUDA": "1"
+  },
+
+  "vars": {
+    "min_python": "3.10",
+    "epochs": "20",
+    "checkpoint_every": "500"
+  },
+
+  "checkpoint_every": 500,
+
+  "watchdog": {"max_lifetime_min": 720, "idle_timeout_min": 30},
+
+  "machine": {
+    "gpu": "NVIDIA A100 80GB PCIe",
+    "disk_gb": 50,
+    "volume_gb": 100
+  }
+}

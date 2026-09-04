@@ -3,12 +3,15 @@
 How a job runs end to end, once podrun is generalised past the single
 hard-coded Decimate embedding step.
 
-> **Status: design, not code.** Nothing in this document is implemented yet.
-> Today podrun talks to one provider (RunPod) through `podrun/api.py`, runs one
-> job (`scripts/embed_cifar100.py`) via hard-coded script builders in
-> `podrun/job.py`, and moves every byte over ssh+tar from your laptop. This
-> describes where that is going and, more usefully, *why* — including the one
-> place where a guarantee the current code gets right has to be inverted.
+> **Status: implemented, never run live.** The layout below exists under
+> `podrun/` (`core/`, `providers/`, `stores/`, `client/`) and every invariant in
+> [INVARIANTS.md](INVARIANTS.md) has a test, but no machine has been created
+> through it yet. `providers/runpod.py` and `providers/lambda_.py` were written
+> from the live OpenAPI documents, not from a working run. The old single-job
+> tool this grew out of had the same caveat, and porting it surfaced a URL bug
+> (`/v2/v2/...`) that would have failed its first real call -- so treat the
+> first `run` as a first run. Start with `--dry-run`, then `keys`, then a
+> cheap GPU with `orphans` in your back pocket.
 
 ## Three layers
 

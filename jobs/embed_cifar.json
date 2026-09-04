@@ -1,0 +1,92 @@
+{
+  "_comment": [
+    "The Decimate CIFAR embedding job, ported from the hard-coded builders in the old podrun/job.py.",
+    "Keys starting with '_' are comments and are ignored by the loader.",
+    "Template variables: {workdir} {data} {out} {cache} {podrun} {run_id} plus the keys of 'vars'.",
+    "The same values are exported as $PODRUN_WORKDIR, $PODRUN_DATA, $PODRUN_OUT, $PODRUN_CACHE, $PODRUN_PODRUN, $PODRUN_RUN_ID;",
+    "in shell, \"$PODRUN_OUT\" is the space-safe spelling and {out} the readable one.",
+    "Store: ssh. Input refs are local paths uploaded from this laptop with the fingerprint skip; outputs come back over ssh before release (INV-17)."
+  ],
+
+  "name": "embed_cifar",
+  "mode": "attached",
+
+  "code": {
+    "_comment": "Uploaded over ssh+tar to {workdir}. CODE_EXCLUDES (data/, runs/, .git, secrets) always apply on top of these (INV-15, INV-16).",
+    "local": "~/code/decimate",
+    "excludes": ["docs"]
+  },
+
+  "inputs": [
+    {
+      "_note": "The CIFAR-10 archive torchvision reads. 178 MB, the bulk of the upload.",
+      "ref": "~/code/decimate/data/raw/cifar-10-batches-py",
+      "dest": "raw/cifar-10-batches-py"
+    },
+    {
+      "_note": "The three CIFAR-10N label parquets. The embeddings file is the OUTPUT of this job -- excluding it keeps a stale 154 MB result from being uploaded just to be overwritten.",
+      "ref": "~/code/decimate/data/cifar10n",
+      "dest": "cifar10n",
+      "excludes": ["embeddings*.parquet"]
+    }
+  ],
+
+  "outputs": [
+    {
+      "_comment": "embed_cifar100.py inserts the encoder name before .parquet, so --out cifar10n/embeddings.parquet lands at cifar10n/embeddings_<encoder>.parquet. src mirrors that mangling; getting it wrong means downloading a file that does not exist.",
+      "src": "cifar10n/embeddings_{encoder}.parquet",
+      "ref": "runs/{run_id}/"
+    }
+  ],
+
+  "setup": [
+    "echo '--- installing decimate[embed-pod] ---'",
+    "pip install --no-cache-dir -e \".[embed-pod]\" 2>&1 | tail -5",
+    "python -c \"import decimate, tqdm, torchvision; print('imports ok')\""
+  ],
+  "_note": "setup installs the embed-pod extra, never embed: on an image that already ships a CUDA-matched torch, [embed] lets pip re-resolve torch from PyPI and can replace it with a CPU-only wheel.",
+
+  "run": [
+    "WORKERS=$(nproc)",
+    "echo \"--- embedding (batch {batch_size}, workers $WORKERS) ---\"",
+    "python scripts/embed_cifar100.py --dataset {dataset} --manifest \"$PODRUN_DATA/cifar10n/manifest.parquet\" --data-root \"$PODRUN_DATA/raw\" --out \"$PODRUN_OUT/cifar10n/embeddings.parquet\" --encoder {encoder} --batch-size {batch_size} --num-workers \"$WORKERS\""
+  ],
+
+  "verify": [
+    "export PODRUN_VERIFY_FILE=\"$PODRUN_OUT/cifar10n/embeddings_{encoder}.parquet\"",
+    "python - <<'PYCHK'",
+    "import os",
+    "import pyarrow.parquet as pq, numpy as np",
+    "t = pq.read_table(os.environ['PODRUN_VERIFY_FILE'])",
+    "m = np.array(t.column('embedding').to_pylist(), dtype=np.float32)",
+    "ids = t.column('item_id').to_pylist()",
+    "print('rows:', m.shape[0], 'dim:', m.shape[1])",
+    "print('unique ids:', len(set(ids)))",
+    "print('all finite:', bool(np.isfinite(m).all()))",
+    "print('unit norm:', bool(np.allclose(np.linalg.norm(m, axis=1), 1.0, atol=1e-3)))",
+    "PYCHK",
+    "md5sum \"$PODRUN_VERIFY_FILE\" 2>/dev/null || md5 \"$PODRUN_VERIFY_FILE\""
+  ],
+
+  "env": {},
+
+  "vars": {
+    "_comment": "min_python is read by the setup script's interpreter check; decimate needs 3.11. batch_size: 256 on 24 GB, 128 on 12-16 GB.",
+    "min_python": "3.11",
+    "dataset": "cifar10",
+    "encoder": "dinov2_vitb14",
+    "batch_size": "256"
+  },
+
+  "checkpoint_every": null,
+
+  "watchdog": {"max_lifetime_min": 180, "idle_timeout_min": 30},
+
+  "machine": {
+    "_comment": "Optional MachineReq overrides; the image is left to the provider config so this file stays provider-neutral (INV-11).",
+    "gpu": "NVIDIA RTX A4000",
+    "disk_gb": 30,
+    "volume_gb": 30,
+    "min_cuda": "12.1"
+  }
+}

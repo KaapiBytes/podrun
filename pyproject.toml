@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "podrun"
+version = "0.2.0"
+description = "Rent a GPU, ship a job, get results back, stop paying. Stdlib-only on the laptop."
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+# Only ever installed on the instance, by the generated setup script.
+hf = ["huggingface_hub>=0.30"]
+
+[project.scripts]
+podrun = "podrun.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["podrun*"]

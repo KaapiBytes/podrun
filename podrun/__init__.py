@@ -1,2 +1,6 @@
-"""podrun -- one-command RunPod orchestration for Decimate's embedding step."""
-__version__ = "0.1.0"
+"""podrun -- rent a GPU, ship a job to it, get results back, stop paying.
+
+Laptop side is stdlib-only and runs on stock macOS python3. The same package
+is shipped to the instance, where `podrun.client` is what user code imports.
+"""
+__version__ = "0.2.0"

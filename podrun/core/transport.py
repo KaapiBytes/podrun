@@ -1,4 +1,4 @@
-"""SSH transport: run commands on the pod, and move directories both ways.
+"""SSH transport: run commands on the machine, and move directories both ways.
 
 Transfers are `tar` piped over `ssh` rather than rsync. rsync would give
 resumability, but the flag sets differ enough between GNU rsync and the
@@ -7,7 +7,7 @@ openrsync that ships with current macOS (no `--info=progress2`, no
 rsync the user happens to have. `tar` and `ssh` are present and behave
 identically on both ends, which for a few hundred MB is the better trade.
 
-Skip-if-unchanged is handled a level up (see job.py's fingerprint), so a
+Skip-if-unchanged is handled a level up (the ssh store's fingerprint), so a
 re-run does not re-send a dataset the pod already has.
 """
 
