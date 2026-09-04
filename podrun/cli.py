@@ -104,14 +104,24 @@ def _block(cfg: dict, section: str, name: str, path: Optional[Path] = None) -> d
     return block
 
 
+# Display name and where to mint a key, per provider. Only used for error
+# text, but this is the first thing a new user sees, so spell it properly.
+_CONSOLE = {
+    "runpod": ("RunPod", "https://console.runpod.io/user/settings -> API Keys"),
+    "lambda": ("Lambda", "https://cloud.lambda.ai/api-keys"),
+}
+
+
 def api_key(provider_name: str, pcfg: dict) -> str:
     var = f"{provider_name.upper()}_API_KEY"
     key = os.environ.get(var) or pcfg.get("api_key") or ""
     if not key:
+        label, where = _CONSOLE.get(provider_name, (provider_name, "the provider's console"))
         raise CliError(
-            f"No {provider_name} API key.\n"
+            f"No {label} API key. Every command except `--dry-run` needs one.\n"
             f"  export {var}='...'   (preferred -- keeps it out of the config file)\n"
-            f"Create one in the {provider_name} console under Settings -> API Keys."
+            f"  or set providers.{provider_name}.api_key in your config.\n"
+            f"Create one at {where}."
         )
     return str(key)
 
