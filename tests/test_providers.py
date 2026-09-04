@@ -178,7 +178,9 @@ def test_http_always_sends_a_user_agent():
 
 # ================================================================ RunPod
 
-RP_CFG = {"api_key": "rp-key", "image": "runpod/pytorch:x", "cloud": "COMMUNITY",
+# A realistically shaped key: preflight rejects anything without the rpa_
+# prefix locally, before any request (see the key-shape test below).
+RP_CFG = {"api_key": "rpa_" + "T" * 46, "image": "runpod/pytorch:x", "cloud": "COMMUNITY",
           "ports": ["8888/http"], "env": {"FOO": "bar"}}
 RP_REQ = MachineReq(gpu="NVIDIA RTX A4000", disk_gb=30, volume_gb=30, min_cuda="12.1")
 # Shape from the live OpenAPI doc: {"gpus": [...]}, price keyed by cloud.
@@ -406,7 +408,7 @@ def test_runpod_every_request_has_user_agent_and_bearer():
     assert len(fake.calls) == 7
     for c in fake.calls:
         assert c.headers.get("User-agent", "").startswith("podrun/"), c.path
-        assert c.headers["Authorization"] == "Bearer rp-key"
+        assert c.headers["Authorization"] == "Bearer " + RP_CFG["api_key"]
 
 
 # ================================================================ Lambda
@@ -672,6 +674,26 @@ def test_lambda_every_request_has_user_agent_and_bearer():
     for c in fake.calls:
         assert c.headers.get("User-agent", "").startswith("podrun/"), c.path
         assert c.headers["Authorization"] == "Bearer lm-key"
+
+
+def test_runpod_rejects_a_key_that_is_not_a_key_without_a_round_trip():
+    """A pasted command or an S3 key should fail locally with a readable
+    reason, not as a bare 401 that looks like the key was revoked. The store
+    prompt echoes nothing, so this is an easy way to lose an afternoon."""
+    cmd = 'security add-generic-password -a "$USER" -s runpod-api-key -U -w'
+    with fake_http({}) as fake:                      # any request would KeyError
+        got = RunPod({**RP_CFG, "api_key": cmd}).preflight()
+        assert not fake.calls, "must not spend a round trip on a malformed key"
+    assert len(got) == 1 and "not look like a RunPod API key" in got[0], got
+    assert "shell command" in got[0], got
+
+    with fake_http({}):                              # 64 hex chars -> S3 hint
+        got = RunPod({**RP_CFG, "api_key": "abcdef0123456789" * 4}).preflight()
+    assert "S3 API key" in got[0], got
+
+    # A well-formed key is not blocked locally; it reaches the API.
+    with fake_http(RP_ROUTES):
+        assert RunPod({**RP_CFG, "api_key": "rpa_" + "X" * 46}).preflight() == []
 
 
 if __name__ == "__main__":

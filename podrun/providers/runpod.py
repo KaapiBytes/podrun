@@ -37,6 +37,8 @@ from ._http import Http
 # prefix, verbatim from the OpenAPI document. (The old client used a /v2
 # base *and* /v2 paths, doubling the prefix.)
 BASE_URL = "https://api.runpod.io"
+# Console-issued API keys carry this prefix; S3 keys and pasted junk do not.
+RUNPOD_KEY_PREFIX = "rpa_"
 
 # Statuses from the spec's PodStatus enum.
 STATUS_PROVISIONING = "PROVISIONING"
@@ -124,14 +126,41 @@ class RunPod:
         if not api_key:
             raise ProviderError(0, "No API key. Set RUNPOD_API_KEY or put api_key in the config.")
         self.cfg = cfg
+        self._api_key = str(api_key)
         self.cloud: str = str(cfg.get("cloud") or "SECURE")
         self.http = Http(cfg.get("base_url") or BASE_URL,
                          headers={"Authorization": "Bearer " + api_key})
 
     # ---------------------------------------------------------------- preflight
 
+    def _key_shape_blockers(self) -> List[str]:
+        """Catch a credential that is obviously not a RunPod API key.
+
+        The prompt used to store a key echoes nothing, so a stale clipboard
+        goes in silently and the only symptom is a bare `401 Invalid API key`
+        that looks like the key was revoked. Saying what is actually in there
+        -- without printing it -- costs one string check.
+        """
+        k = self._api_key
+        if k.startswith(RUNPOD_KEY_PREFIX):
+            return []
+        hint = ""
+        if " " in k or k.startswith("security "):
+            hint = (" That looks like a shell command, not a key -- the store prompt "
+                    "echoes nothing, so a stale clipboard goes in unnoticed.")
+        elif len(k) == 64 and all(c in "0123456789abcdef" for c in k.lower()):
+            hint = (" That looks like an S3 API key. Take the key from the console's "
+                    "'API Keys' tab, not 'S3 API Keys'.")
+        return [
+            f"RUNPOD_API_KEY does not look like a RunPod API key: {len(k)} chars, "
+            f"expected one starting {RUNPOD_KEY_PREFIX!r}.{hint}"
+        ]
+
     def preflight(self) -> List[str]:
         # INV-1: a pod with no key installed bills but cannot be reached.
+        shape = self._key_shape_blockers()
+        if shape:
+            return shape          # no point spending a round trip on this
         try:
             data = self.http.get("/v2/account/ssh-keys") or {}
         except ProviderError as err:
