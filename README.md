@@ -72,6 +72,30 @@ Then:
 python3 run.py run embed_cifar
 ```
 
+## Your first run
+
+The live path is new. Do it in this order, cheapest first -- the first three
+steps cost nothing.
+
+```bash
+python3 run.py run smoke --dry-run   # offline: validates config + job
+python3 run.py keys                  # is a usable SSH key on the account?
+python3 run.py gpus                  # pick a cheap id for config.json
+python3 run.py run smoke             # ~$0.02, under two minutes
+```
+
+`jobs/smoke.json` stages no data and runs for about a minute. It exercises
+every step a real job does -- acquire, wait, ssh, upload, setup, run, verify,
+collect, release -- plus `from podrun.client import Run` on the instance. If
+it comes back with a `smoke.json` naming your GPU, the plumbing works and
+`embed_cifar` is just a bigger version of the same path.
+
+If anything goes wrong, nothing should be left billing. Confirm:
+
+```bash
+python3 run.py orphans
+```
+
 ## What a run does
 
 ```
