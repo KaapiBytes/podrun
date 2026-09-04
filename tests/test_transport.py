@@ -20,7 +20,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 os.environ["PATH"] = f"{HERE / 'fakebin'}{os.pathsep}{os.environ['PATH']}"
 
-from podrun.core.transport import Remote, RemoteError  # noqa: E402
+from podrun.core.transport import (Remote, RemoteError,  # noqa: E402
+                                   identity_blockers)
 
 REMOTE = Remote("localhost", 22, "root")
 
@@ -91,6 +92,30 @@ def test_download_of_a_missing_file_fails_loudly():
 # tested here moved with the code into the ssh store; see
 # tests/test_stores.py::test_ssh_stage_uploads_then_skips_then_forces and
 # ::test_ssh_stage_refuses_missing_local_paths_before_any_transfer (INV-17).
+
+
+def test_identity_blockers_flags_a_passphrase_key_with_no_agent():
+    """INV-1: a key BatchMode ssh cannot use must be caught BEFORE we create a
+    billable machine, not after a 5-minute sshd timeout."""
+    import subprocess as sp
+    with tempfile.TemporaryDirectory() as td:
+        plain = Path(td) / "plain"
+        sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(plain)], check=True)
+        assert identity_blockers(str(plain)) == []          # usable: no passphrase
+
+        locked = Path(td) / "locked"
+        sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "hunter2", "-f", str(locked)], check=True)
+        env = dict(os.environ)
+        env.pop("SSH_AUTH_SOCK", None)                       # no agent
+        got = sp.run([sys.executable, "-c",
+                      "import sys; sys.path.insert(0, %r);"
+                      "from podrun.core.transport import identity_blockers;"
+                      "print(len(identity_blockers(%r)))" % (str(HERE.parent), str(locked))],
+                     capture_output=True, env=env, text=True)
+        assert got.stdout.strip() == "1", (got.stdout, got.stderr)
+
+        assert identity_blockers(str(Path(td) / "missing")) != []
+        assert identity_blockers(None) == []
 
 
 if __name__ == "__main__":

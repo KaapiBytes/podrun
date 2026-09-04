@@ -38,6 +38,60 @@ class RemoteError(RuntimeError):
     pass
 
 
+def identity_blockers(identity: Optional[str]) -> List[str]:
+    """Why this private key could not be used non-interactively, if so.
+
+    Every ssh call here sets `BatchMode=yes`, which forbids prompting. A
+    passphrase-protected key therefore only works when it is loaded into an
+    ssh-agent -- and a key that is *not* usable makes a machine we create
+    billable and unreachable, which is INV-1's whole concern. Checking this
+    locally costs nothing and happens before we spend anything.
+
+    Returns a list of human-readable blockers; empty means usable.
+    """
+    if not identity:
+        return []   # no -i: ssh will try its defaults and the agent
+    path = Path(identity).expanduser()
+    if not path.exists():
+        return [f"ssh_identity {path} does not exist."]
+
+    # -P '' succeeds only on an unencrypted key; on an encrypted one it fails
+    # rather than prompting, which is exactly the distinction we need.
+    try:
+        plain = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(path)],
+                               capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return []   # cannot tell; do not block the run over a broken ssh-keygen
+    if plain:
+        return []
+
+    # Encrypted. Usable only if the agent already holds it.
+    try:
+        listed = subprocess.run(["ssh-add", "-l"], capture_output=True, timeout=15)
+        loaded = listed.stdout.decode("utf-8", "replace") if listed.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        loaded = ""
+    pub = path.with_suffix(path.suffix + ".pub") if path.suffix else Path(str(path) + ".pub")
+    fingerprint = ""
+    try:
+        got = subprocess.run(["ssh-keygen", "-lf", str(pub)], capture_output=True, timeout=15)
+        if got.returncode == 0:
+            parts = got.stdout.decode("utf-8", "replace").split()
+            fingerprint = parts[1] if len(parts) > 1 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if fingerprint and fingerprint in loaded:
+        return []
+
+    return [
+        f"ssh_identity {path} is passphrase-protected and is not loaded in your "
+        "ssh-agent. Every connection here uses BatchMode, which cannot prompt, so "
+        "the machine would be created, billed, and unreachable.\n"
+        "  Fix with:  ssh-add --apple-use-keychain " + str(path) + "\n"
+        "  (drop --apple-use-keychain off macOS; check with `ssh-add -l`)"
+    ]
+
+
 class Remote:
     """One pod, reachable over direct SSH."""
 

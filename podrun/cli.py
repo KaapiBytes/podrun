@@ -33,7 +33,7 @@ from .core.session import (KILL_COMMAND, AttachedSession, DetachedSession,
                            acquire_machine, find_orphans, preflight_or_raise,
                            release_with_retry, wait_ready, wait_sshd)
 from .core.staging import CODE_EXCLUDES, dir_size, human, upload_code, upload_podrun
-from .core.transport import Remote, RemoteError
+from .core.transport import Remote, RemoteError, identity_blockers
 from .core.types import (Endpoint, Input, JobSpec, Layout, MachineReq, Phase,
                          RunRecord)
 from .providers import NotFound, Provider, ProviderError, get_provider, provider_names
@@ -367,7 +367,16 @@ def _execute(args, cfg: dict, job: JobSpec, job_path: Path, *, run_id: Optional[
     provider = _provider(cfg, provider_name)
 
     # INV-1: fail before spending money. No usable SSH key means the machine
-    # would be created, billed, and unreachable.
+    # would be created, billed, and unreachable. Two halves to that: the
+    # provider must have a key registered, and *our* key must be usable
+    # without a prompt. The second is local and free, so check it first.
+    local_blockers = identity_blockers(cfg.get("ssh_identity"))
+    if local_blockers:
+        print("REFUSING TO CREATE A MACHINE:", file=sys.stderr)
+        for b in local_blockers:
+            print(f"  - {b}", file=sys.stderr)
+        return 2
+
     try:
         preflight_or_raise(provider)
     except ProviderError as exc:
@@ -769,7 +778,10 @@ def _ssh_key_labels(provider: Provider) -> List[str]:
 
 def cmd_keys(args, cfg: dict) -> int:
     provider = _provider(cfg, _provider_name(args, cfg))
-    blockers = list(provider.preflight() or [])
+    # Both halves of "can we actually reach a machine we pay for": the key the
+    # provider will install, and the key we will connect with. Reporting only
+    # the first says "ok" while `run` is still doomed to time out at sshd.
+    blockers = identity_blockers(cfg.get("ssh_identity")) + list(provider.preflight() or [])
     if blockers:
         print(f"{provider.name}: `run` will REFUSE to create a machine:")
         for b in blockers:
