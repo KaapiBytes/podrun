@@ -1,0 +1,58 @@
+{
+  "_comment": [
+    "Copy to config.json and edit. config.json is gitignored.",
+    "Leave the API key out of this file -- export RUNPOD_API_KEY instead.",
+    "Find a valid gpu_type_id with: python3 run.py gpus"
+  ],
+
+  "ssh_identity": "~/.ssh/id_ed25519",
+
+  "provision_timeout": 900,
+  "sshd_timeout": 300,
+
+  "pod": {
+    "gpu_type_id": "NVIDIA RTX A4000",
+    "gpu_count": 1,
+    "cloud": "COMMUNITY",
+    "image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
+    "container_disk_gb": 30,
+    "volume_gb": 30,
+    "volume_path": "/workspace",
+    "min_cuda_version": "12.1",
+    "ports": ["22/tcp"],
+    "env": {}
+  },
+
+  "paths": {
+    "local_repo": "~/code/decimate",
+    "local_out": "~/code/decimate/data",
+    "remote_repo": "/workspace/decimate",
+    "remote_data": "/workspace/decimate-data",
+    "remote_cache": "/workspace/.cache"
+  },
+
+  "data_uploads": [
+    {
+      "_note": "The CIFAR-10 archive torchvision reads. 178 MB, the bulk of the upload.",
+      "local": "~/code/decimate/data/raw/cifar-10-batches-py",
+      "remote": "raw/cifar-10-batches-py"
+    },
+    {
+      "_note": "The three CIFAR-10N label parquets. The embeddings file is the OUTPUT of this job -- excluding it keeps a stale 154 MB result from being uploaded just to be overwritten.",
+      "local": "~/code/decimate/data/cifar10n",
+      "remote": "cifar10n",
+      "excludes": ["embeddings*.parquet"]
+    }
+  ],
+
+  "job": {
+    "dataset": "cifar10",
+    "manifest": "cifar10n/manifest.parquet",
+    "data_root": "raw",
+    "out": "cifar10n/embeddings.parquet",
+    "encoder": "dinov2_vitb14",
+    "batch_size": 256,
+    "amp": false,
+    "also_fetch": []
+  }
+}

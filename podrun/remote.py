@@ -1,0 +1,169 @@
+"""SSH transport: run commands on the pod, and move directories both ways.
+
+Transfers are `tar` piped over `ssh` rather than rsync. rsync would give
+resumability, but the flag sets differ enough between GNU rsync and the
+openrsync that ships with current macOS (no `--info=progress2`, no
+`--partial`, no `--mkpath`) that depending on it means depending on which
+rsync the user happens to have. `tar` and `ssh` are present and behave
+identically on both ends, which for a few hundred MB is the better trade.
+
+Skip-if-unchanged is handled a level up (see job.py's fingerprint), so a
+re-run does not re-send a dataset the pod already has.
+"""
+
+from __future__ import annotations
+
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence
+
+# Ephemeral pods get a fresh host key every time, and we just created this one
+# through an authenticated API call, so there is no prior key to compare
+# against and a known_hosts entry would only collect garbage. We therefore
+# disable host-key checking for these connections. The honest tradeoff: this
+# gives up detection of an on-path attacker between here and the pod. It is
+# scoped to pods this tool created and never touches your real known_hosts.
+_SSH_HARDENING = [
+    "-o", "StrictHostKeyChecking=no",
+    "-o", "UserKnownHostsFile=/dev/null",
+    "-o", "LogLevel=ERROR",
+    "-o", "ServerAliveInterval=20",
+    "-o", "ServerAliveCountMax=6",
+]
+
+
+class RemoteError(RuntimeError):
+    pass
+
+
+class Remote:
+    """One pod, reachable over direct SSH."""
+
+    def __init__(self, host: str, port: int, username: str,
+                 identity: Optional[str] = None, connect_timeout: int = 15):
+        self.host = host
+        self.port = int(port)
+        self.username = username
+        self.identity = str(Path(identity).expanduser()) if identity else None
+        self.connect_timeout = connect_timeout
+
+    # ---------------------------------------------------------------- plumbing
+
+    def _ssh_argv(self, extra: Sequence[str] = ()) -> List[str]:
+        argv = ["ssh", "-p", str(self.port)]
+        argv += _SSH_HARDENING
+        argv += ["-o", f"ConnectTimeout={self.connect_timeout}"]
+        if self.identity:
+            # IdentitiesOnly stops ssh-agent from offering a dozen other keys
+            # and tripping the server's MaxAuthTries before ours is reached.
+            argv += ["-i", self.identity, "-o", "IdentitiesOnly=yes"]
+        argv += list(extra)
+        argv.append(f"{self.username}@{self.host}")
+        return argv
+
+    def describe(self) -> str:
+        return " ".join(shlex.quote(a) for a in self._ssh_argv())
+
+    # ---------------------------------------------------------------- commands
+
+    def probe(self) -> bool:
+        """True once sshd is actually accepting our key.
+
+        A pod reports RUNNING before sshd has finished starting, so the
+        lifecycle wait polls this rather than trusting status alone.
+        """
+        argv = self._ssh_argv(["-o", "BatchMode=yes"]) + ["true"]
+        try:
+            return subprocess.run(argv, capture_output=True, timeout=self.connect_timeout + 10).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    def run(self, script: str, stream: bool = True, check: bool = True) -> int:
+        """Run a bash script on the pod.
+
+        The script is fed to `bash -s` on stdin rather than passed as an
+        argument, so quoting survives intact no matter what is in it. Output
+        streams to this terminal as it arrives.
+        """
+        argv = self._ssh_argv(["-o", "BatchMode=yes"]) + ["bash", "-s"]
+        if stream:
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE)
+            proc.communicate(script.encode())
+            rc = proc.returncode
+        else:
+            done = subprocess.run(argv, input=script.encode(), capture_output=True)
+            rc = done.returncode
+            sys.stdout.write(done.stdout.decode("utf-8", "replace"))
+            sys.stderr.write(done.stderr.decode("utf-8", "replace"))
+        if check and rc != 0:
+            raise RemoteError(f"remote command failed (exit {rc})")
+        return rc
+
+    def capture(self, script: str) -> str:
+        """Run a script and return its stdout, raising on failure."""
+        argv = self._ssh_argv(["-o", "BatchMode=yes"]) + ["bash", "-s"]
+        done = subprocess.run(argv, input=script.encode(), capture_output=True)
+        if done.returncode != 0:
+            raise RemoteError(
+                f"remote command failed (exit {done.returncode}): "
+                + done.stderr.decode("utf-8", "replace").strip()
+            )
+        return done.stdout.decode("utf-8", "replace")
+
+    # ---------------------------------------------------------------- transfer
+
+    def upload_dir(self, local: Path, remote_dir: str, excludes: Iterable[str] = ()) -> None:
+        """Send the *contents* of `local` into `remote_dir`, creating it."""
+        local = Path(local).expanduser().resolve()
+        if not local.is_dir():
+            raise RemoteError(f"not a directory: {local}")
+
+        tar_argv = ["tar", "czf", "-", "-C", str(local)]
+        for pattern in excludes:
+            tar_argv += ["--exclude", pattern]
+        tar_argv.append(".")
+
+        ssh_argv = self._ssh_argv(["-o", "BatchMode=yes"]) + [
+            "bash", "-c", shlex.quote(f"mkdir -p {shlex.quote(remote_dir)} && tar xzf - -C {shlex.quote(remote_dir)}")
+        ]
+
+        sender = subprocess.Popen(tar_argv, stdout=subprocess.PIPE)
+        receiver = subprocess.Popen(ssh_argv, stdin=sender.stdout)
+        # Let the sender see SIGPIPE if the receiver dies, instead of hanging.
+        if sender.stdout:
+            sender.stdout.close()
+        receiver.communicate()
+        sender.wait()
+        if sender.returncode not in (0, None):
+            raise RemoteError(f"tar failed while reading {local} (exit {sender.returncode})")
+        if receiver.returncode != 0:
+            raise RemoteError(f"upload to {remote_dir} failed (exit {receiver.returncode})")
+
+    def download_files(self, remote_dir: str, names: Sequence[str], local_dir: Path) -> None:
+        """Fetch specific files from `remote_dir` into `local_dir`.
+
+        Named files rather than a whole tree: the point of the run is a
+        handful of parquet files, and pulling the pod's entire data directory
+        back would drag the 178 MB CIFAR archive home with it.
+        """
+        local_dir = Path(local_dir).expanduser()
+        local_dir.mkdir(parents=True, exist_ok=True)
+        if not names:
+            return
+
+        quoted = " ".join(shlex.quote(n) for n in names)
+        remote_cmd = f"tar czf - -C {shlex.quote(remote_dir)} {quoted}"
+        ssh_argv = self._ssh_argv(["-o", "BatchMode=yes"]) + ["bash", "-c", shlex.quote(remote_cmd)]
+
+        sender = subprocess.Popen(ssh_argv, stdout=subprocess.PIPE)
+        receiver = subprocess.Popen(["tar", "xzf", "-", "-C", str(local_dir)], stdin=sender.stdout)
+        if sender.stdout:
+            sender.stdout.close()
+        receiver.communicate()
+        sender.wait()
+        if sender.returncode not in (0, None):
+            raise RemoteError(f"remote tar failed in {remote_dir} (exit {sender.returncode})")
+        if receiver.returncode != 0:
+            raise RemoteError(f"download into {local_dir} failed (exit {receiver.returncode})")

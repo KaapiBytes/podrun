@@ -1,0 +1,5 @@
+# Your real config carries paths and possibly an API key.
+config.json
+__pycache__/
+*.py[cod]
+.DS_Store

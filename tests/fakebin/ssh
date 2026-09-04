@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Faithful stand-in for ssh, used by test_transport.py so the real subprocess
+# pipelines in podrun/remote.py can be exercised without a pod.
+#
+# The important detail: real ssh JOINS its remaining arguments with spaces and
+# hands the result to a shell on the far side, which re-parses them. A shim
+# that exec'd argv directly would let unquoted compound commands "work" here
+# and then break against a real pod. Joining reproduces ssh's semantics, so
+# the caller's quoting is genuinely under test.
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p|-i|-o) shift 2 ;;
+    -*) shift ;;
+    *@*) shift; args=("$@"); break ;;
+    *) args=("$@"); break ;;
+  esac
+done
+exec bash -c "${args[*]}"
