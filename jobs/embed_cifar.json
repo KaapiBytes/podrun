@@ -84,7 +84,8 @@
 
   "machine": {
     "_comment": "Optional MachineReq overrides; the image is left to the provider config so this file stays provider-neutral (INV-11).",
-    "gpu": "NVIDIA RTX A4000",
+    "_vram_note": "24 GB is not optional at batch_size 256. The old README's own table said 256 needs 24 GB and 12-16 GB needs 128, but the old example config paired batch 256 with a 16 GB A4000 anyway -- an OOM twenty minutes in, after the 179 MB upload. If you move to a 16 GB card, drop vars.batch_size to 128 with it. The 3090 also has better availability than the A4000, and a LOW type can simply refuse the launch.",
+    "gpu": "NVIDIA GeForce RTX 3090",
     "disk_gb": 30,
     "volume_gb": 30,
     "min_cuda": "12.1"
