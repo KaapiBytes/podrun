@@ -151,6 +151,11 @@ class RunPod:
     def catalog(self) -> List[dict]:
         out = []
         for g in self._gpus():
+            # RunPod's catalog carries a placeholder "unknown" type with no
+            # price and no VRAM. It is not launchable, so it is noise in a
+            # table whose only purpose is choosing a machine.gpu value.
+            if not g.get("id") or g.get("id") == "unknown":
+                continue
             vram = g.get("memory")   # spec: integer GB
             out.append({
                 "id": g.get("id"),

@@ -7,3 +7,18 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# Credential files. `git add -A` is how a key ends up in history, so keep the
+# shapes that hold one out of the index entirely. File-shaped on purpose:
+# a bare *token* pattern would also swallow tokenizer.py (see
+# podrun/core/staging.py CODE_EXCLUDES for the same reasoning).
+rkey
+*.key
+*.pem
+*.token
+*token.txt
+*token.json
+hf_token*
+.hf_token*
+id_rsa*
+id_ed25519*

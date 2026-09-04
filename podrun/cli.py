@@ -714,19 +714,25 @@ def cmd_gpus(args, cfg: dict) -> int:
     provider = _provider(cfg, _provider_name(args, cfg))
     rows = list(provider.catalog())
     rows.sort(key=lambda r: (r.get("price_per_hour") is None, r.get("price_per_hour") or 0.0))
-    print(f"{'ID':38} {'GPUS':>4} {'VRAM':>6} {'$/HR':>8}  REGIONS")
+    # Providers report placement differently: Lambda enumerates regions with
+    # capacity, RunPod places for you and reports an availability band. Label
+    # the column for whichever this provider actually returned.
+    last_col = "REGIONS" if any(r.get("regions") for r in rows) else "AVAILABILITY"
+    print(f"{'ID':38} {'GPUS':>4} {'VRAM':>6} {'$/HR':>8}  {last_col}")
     for r in rows:
         price = r.get("price_per_hour")
         vram = r.get("vram_gb")
         gpus = r.get("gpus")
         regions = ", ".join(str(x) for x in (r.get("regions") or []))
         if not regions and r.get("availability") is not None:
-            regions = f"availability: {r['availability']}"
+            regions = str(r["availability"])
         gpus_s = str(gpus) if gpus is not None else "-"
         vram_s = f"{vram} GB" if vram is not None else "-"
         price_s = f"{price:.3f}" if isinstance(price, (int, float)) else "-"
         print(f"{str(r.get('id', '?')):38} {gpus_s:>4} {vram_s:>6} {price_s:>8}  {regions}")
     print(f"\nUse an ID verbatim as machine.gpu in config.json or in a job's machine block ({provider.name}).")
+    if last_col == "AVAILABILITY":
+        print("Prefer HIGH or MEDIUM: a LOW/NONE type is likely to refuse the launch.")
     return 0
 
 
