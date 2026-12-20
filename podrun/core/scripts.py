@@ -132,6 +132,11 @@ def build_setup_script(job_rendered: JobSpec, layout: Layout, run_id: str,
     return "\n".join(parts) + "\n"
 
 
+def build_source_script(job: JobSpec, layout: Layout, run_id: str) -> str:
+    return "\n".join([env_prelude(layout, run_id, job.env), 'cd "$PODRUN_WORKDIR"',
+                      _section(f"source: {job.name}"), job.source]) + "\n"
+
+
 # ---------------------------------------------------------------- run
 
 

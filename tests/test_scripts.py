@@ -120,6 +120,29 @@ def test_unknown_var_in_run_is_a_load_error():
     _expect_error({"run": "python go.py --lr {learning_rate}"}, "run", "{learning_rate}")
 
 
+def test_source_and_sink_contract():
+    _expect_error({"inputs": []}, "source")
+    _expect_error({"source": ["  "]}, "source", "empty")
+    _expect_error({"outputs": []}, "sink")
+    _expect_error({"sinks": [{"src": "other"}]}, "sinks", "outputs")
+    _expect_error({"source": "echo {typo}"}, "source", "typo")
+    _expect_error({"sink_manifest": "undeclared"}, "sink_manifest")
+    with _job_file(inputs=[]) as p:
+        assert jobspec.load_job(p, require_source=False).outputs  # fetching a legacy run
+
+
+def test_coco_job_uses_decimate_and_a_run_specific_sink_manifest():
+    job = jobspec.load_job(HERE.parent / "jobs/index_coco_val2017.json", check_code_dir=False)
+    rendered = jobspec.render_job(job, SPACEY, RUN_ID)
+    assert "prepare_coco.py" in rendered.source and "sha256sum --check" in rendered.source
+    assert "p3-match/owl_embed.py run --device cuda --dataset coco_val" in rendered.run
+    assert rendered.sink_manifest == RUN_ID + "/SHA256SUMS"
+    assert all(o.src.startswith(RUN_ID + "/") for o in rendered.outputs)
+    _bash_n(scripts.build_source_script(rendered, SPACEY, RUN_ID))
+    _bash_n(scripts.build_run_script(rendered, SPACEY, RUN_ID, detached=False))
+    _bash_n(scripts.build_verify_script(rendered, SPACEY, RUN_ID))
+
+
 def test_unknown_var_in_outputs_is_a_load_error():
     _expect_error({"outputs": [{"src": "x_{nope}.parquet"}]}, "outputs[0].src", "{nope}")
 

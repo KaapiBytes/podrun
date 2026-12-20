@@ -1,0 +1,89 @@
+{
+  "_comment": [
+    "DINOv2 patch features for the personal photo library, from block-averaged thumbnails only.",
+    "The full-size photos never leave the laptop. The thumbnails carry no EXIF and no names: files are <sha1 prefix>.jpg.",
+    "Store: ssh. Thumbnails go up over ssh+tar, features come back before the machine is released."
+  ],
+  "name": "embed_photos_dinov2",
+  "mode": "attached",
+  "code": {
+    "local": "~/code/decimate/poc",
+    "excludes": ["p2-encoder", "p3-match", "p5-group", "w-workbench", "examples", "logs", "results", "sanity"]
+  },
+  "inputs": [
+    {
+      "ref": "~/code/decimate/data/bench/photos/thumbs",
+      "dest": "bench/photos/thumbs"
+    }
+  ],
+  "machine": {
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "gpu_count": 1,
+    "volume_gb": 40,
+    "min_cuda": "12.1"
+  },
+  "vars": {
+    "min_python": "3.11",
+    "model": "facebook/dinov2-with-registers-base",
+    "model_revision": "a1d738ccfa7ae170945f210395d99dde8adb1805",
+    "feat": "features/photos/dinov2_vitb14_reg"
+  },
+  "setup": [
+    "test -f p0-bench/extract_photos.py",
+    "python3 -m pip install --no-cache-dir --break-system-packages 'transformers==4.57.6' 'pandas==3.0.6' 'pyarrow==25.0.1'",
+    "python3 -c 'import numpy, PIL, pandas, pyarrow; print(numpy.__version__, PIL.__version__, pandas.__version__)'",
+    "python3 -c 'from transformers import Dinov2WithRegistersModel; import torch; assert torch.cuda.is_available()'"
+  ],
+  "source": [
+    "python3 - <<'MODEL'",
+    "from huggingface_hub import snapshot_download",
+    "snapshot_download('{model}', revision='{model_revision}', local_dir='{model}',",
+    "                  allow_patterns=['*.json', 'model.safetensors'])",
+    "MODEL",
+    "ls \"$PODRUN_DATA/bench/photos/thumbs\" | wc -l"
+  ],
+  "run": [
+    "export HF_HUB_OFFLINE=1",
+    "OUT=\"$PODRUN_OUT/$PODRUN_RUN_ID\"",
+    "mkdir -p \"$OUT\"",
+    "python3 -u p0-bench/extract_photos.py --thumbs \"$PODRUN_DATA/bench/photos/thumbs\" --out \"$OUT/{feat}\" --device cuda --model '{model}' --workers \"$(nproc)\" 2>&1 | tee \"$OUT/extract.log\"",
+    "cd \"$OUT\"",
+    "sha256sum {feat}/patch_tokens_pca256.f16.npy {feat}/cls.f16.npy {feat}/pca256.npz {feat}/grids.parquet {feat}/meta.json extract.log > SHA256SUMS"
+  ],
+  "verify": [
+    "cd \"$PODRUN_OUT/$PODRUN_RUN_ID/{feat}\"",
+    "python3 - <<'VERIFY'",
+    "import json",
+    "import numpy as np",
+    "import pandas as pd",
+    "g = pd.read_parquet('grids.parquet')",
+    "meta = json.load(open('meta.json'))",
+    "tok = np.load('patch_tokens_pca256.f16.npy', mmap_mode='r')",
+    "cls = np.load('cls.f16.npy', mmap_mode='r')",
+    "total = int(g.n_tokens.sum())",
+    "if len(g) == 0 or g.image_id.nunique() != len(g):",
+    "    raise SystemExit('No images, or duplicate image ids')",
+    "if tok.shape != (total, 256) or cls.shape != (len(g), 768):",
+    "    raise SystemExit('Unexpected array shapes')",
+    "if (g.offset != g.n_tokens.cumsum() - g.n_tokens).any() or (g.n_tokens != g.grid_h * g.grid_w).any():",
+    "    raise SystemExit('Offsets do not tile the token array')",
+    "idx = np.linspace(0, total - 1, 2000).astype(int)",
+    "norms = np.linalg.norm(tok[idx].astype(np.float32), axis=1)",
+    "if not np.isfinite(norms).all() or abs(norms - 1).max() > 0.01:",
+    "    raise SystemExit('Tokens are not finite unit vectors')",
+    "if not np.isfinite(np.asarray(cls, dtype=np.float32)).all():",
+    "    raise SystemExit('CLS vectors are not finite')",
+    "print('Verified', len(g), 'images and', total, 'patch tokens;', meta['skipped_not_multiple_of_14'], 'skipped;', meta['images_per_second'], 'images/s')",
+    "VERIFY"
+  ],
+  "sink_manifest": "{run_id}/SHA256SUMS",
+  "sinks": [
+    { "src": "{run_id}/{feat}/patch_tokens_pca256.f16.npy" },
+    { "src": "{run_id}/{feat}/cls.f16.npy" },
+    { "src": "{run_id}/{feat}/pca256.npz" },
+    { "src": "{run_id}/{feat}/grids.parquet" },
+    { "src": "{run_id}/{feat}/meta.json" },
+    { "src": "{run_id}/extract.log" },
+    { "src": "{run_id}/SHA256SUMS" }
+  ]
+}

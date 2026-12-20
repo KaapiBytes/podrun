@@ -59,6 +59,7 @@ change the test in the same commit.
 - **INV-13 Job specs are declarative.** A job is JSON: commands and paths,
   no Python. Commands are templates; the only substitution is the documented
   variable set. Unknown `{var}` is an error at load time, not at run time.
+  New runs require a source command or staged inputs and at least one sink.
 - **INV-14 Generated scripts are valid bash and survive spaces.** Every
   generated script passes `bash -n`, and every path reaches the shell through
   `shlex.quote` or an environment variable, never string-spliced.

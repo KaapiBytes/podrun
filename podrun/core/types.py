@@ -132,6 +132,8 @@ class JobSpec:
     checkpoint_every: Optional[int] = None
     watchdog: Watchdog = field(default_factory=Watchdog)
     machine: Optional[MachineReq] = None     # job may pin a machine; else config's
+    source: str = ""                        # on-instance data preparation, after setup
+    sink_manifest: Optional[str] = None     # SHA256SUMS path relative to out
 
 
 @dataclass(frozen=True)

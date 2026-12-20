@@ -1,0 +1,105 @@
+{
+  "name": "index_coco_val2017",
+  "mode": "attached",
+  "code": {
+    "local": "~/code/decimate/poc",
+    "excludes": [
+      "p5-group",
+      "w-workbench",
+      "examples",
+      "logs",
+      "results",
+      "sanity"
+    ]
+  },
+  "machine": {
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "gpu_count": 1,
+    "volume_gb": 50,
+    "min_cuda": "12.8"
+  },
+  "env": {
+    "DECIMATE_DATA": "{out}/{run_id}"
+  },
+  "vars": {
+    "min_python": "3.11",
+    "model_revision": "cfd3195ba4ea9592eec887ded089f4c08eff231d"
+  },
+  "setup": [
+    "test -f p0-bench/prepare_coco.py",
+    "test -f p3-match/owl_embed.py",
+    "python3 -m pip install --no-cache-dir 'transformers==4.57.6' 'numpy==1.26.4' 'pandas==3.0.6' 'pyarrow==25.0.1' 'pillow==13.0.0'",
+    "python3 -c 'from transformers import Owlv2Processor, Owlv2ForObjectDetection; import torchvision'"
+  ],
+  "source": [
+    "mkdir -p \"$PODRUN_DATA/raw/coco\" \"$DECIMATE_DATA\"",
+    "ln -s \"$PODRUN_DATA/raw\" \"$DECIMATE_DATA/raw\"",
+    "(",
+    "  cd \"$PODRUN_DATA/raw/coco\"",
+    "  base=https://s3.amazonaws.com/images.cocodataset.org",
+    "  curl --fail --location --retry 3 \"$base/zips/val2017.zip\" -o val2017.zip",
+    "  curl --fail --location --retry 3 \"$base/annotations/annotations_trainval2017.zip\" -o annotations_trainval2017.zip",
+    "  sha256sum --check <<'CHECKSUMS'",
+    "4f7e2ccb2866ec5041993c9cf2a952bbed69647b115d0f74da7ce8f4bef82f05  val2017.zip",
+    "113a836d90195ee1f884e704da6304dfaaecff1f023f49b6ca93c4aaae470268  annotations_trainval2017.zip",
+    "CHECKSUMS",
+    "  python3 -m zipfile -e val2017.zip .",
+    "  python3 -c \"from zipfile import ZipFile; ZipFile('annotations_trainval2017.zip').extract('annotations/instances_val2017.json')\"",
+    ")",
+    "python3 p0-bench/prepare_coco.py",
+    "python3 - <<'MODEL'",
+    "from huggingface_hub import snapshot_download",
+    "model = 'google/owlv2-base-patch16-ensemble'",
+    "snapshot_download(model, revision='{model_revision}', local_dir=model,",
+    "                  allow_patterns=['*.json', '*.txt', 'model.safetensors'])",
+    "MODEL"
+  ],
+  "run": [
+    "export PYTHONPATH=\"$PODRUN_WORKDIR/p0-bench:$PYTHONPATH\"",
+    "export HF_HUB_OFFLINE=1",
+    "python3 -u p3-match/owl_embed.py run --device cuda --dataset coco_val 2>&1 | tee \"$DECIMATE_DATA/index.log\"",
+    "cd \"$DECIMATE_DATA\"",
+    "sha256sum cache/p3-match/owlv2-coco_val/*.npy cache/p3-match/owlv2-coco_val/done.txt bench/coco_val/*.parquet bench/coco_val/classes.json index.log > SHA256SUMS"
+  ],
+  "verify": [
+    "cd \"$DECIMATE_DATA\"",
+    "python3 - <<'VERIFY'",
+    "from pathlib import Path",
+    "import numpy as np",
+    "import pandas as pd",
+    "",
+    "images = pd.read_parquet('bench/coco_val/images.parquet').sort_values('index')",
+    "expected = list(range(5000))",
+    "if images['index'].tolist() != expected or images.coco_id.nunique() != len(expected):",
+    "    raise SystemExit('Expected 5,000 unique COCO images in index order')",
+    "cache = Path('cache/p3-match/owlv2-coco_val')",
+    "completed = [int(line.split()[0]) for line in (cache / 'done.txt').read_text().splitlines()]",
+    "if sorted(completed) != expected:",
+    "    raise SystemExit('Incomplete or duplicated image rows in done.txt')",
+    "arrays = [('class_embeds.f16.npy', (5000, 3600, 512), np.float16),",
+    "          ('boxes.f32.npy', (5000, 3600, 4), np.float32)]",
+    "arrays += [(name + '.f32.npy', (5000, 3600), np.float32)",
+    "           for name in ('logit_shift', 'logit_scale', 'objectness')]",
+    "for name, shape, dtype in arrays:",
+    "    a = np.load(cache / name, mmap_mode='r', allow_pickle=False)",
+    "    if a.shape != shape or a.dtype != dtype:",
+    "        raise SystemExit('Unexpected shape or dtype in ' + name)",
+    "print('Verified all five OWLv2 arrays and 5,000 completed image rows.')",
+    "VERIFY"
+  ],
+  "sink_manifest": "{run_id}/SHA256SUMS",
+  "sinks": [
+    { "src": "{run_id}/cache/p3-match/owlv2-coco_val/class_embeds.f16.npy" },
+    { "src": "{run_id}/cache/p3-match/owlv2-coco_val/boxes.f32.npy" },
+    { "src": "{run_id}/cache/p3-match/owlv2-coco_val/logit_shift.f32.npy" },
+    { "src": "{run_id}/cache/p3-match/owlv2-coco_val/logit_scale.f32.npy" },
+    { "src": "{run_id}/cache/p3-match/owlv2-coco_val/objectness.f32.npy" },
+    { "src": "{run_id}/cache/p3-match/owlv2-coco_val/done.txt" },
+    { "src": "{run_id}/bench/coco_val/images.parquet" },
+    { "src": "{run_id}/bench/coco_val/regions.parquet" },
+    { "src": "{run_id}/bench/coco_val/classes.parquet" },
+    { "src": "{run_id}/bench/coco_val/classes.json" },
+    { "src": "{run_id}/index.log" },
+    { "src": "{run_id}/SHA256SUMS" }
+  ]
+}

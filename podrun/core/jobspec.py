@@ -25,11 +25,14 @@ is `{var}` for the documented set below. Nothing in a job is Python.
 Rules:
 
   * Any key starting with `_` (at any level) is a comment and is ignored.
-  * `setup`, `run`, `verify` may be a string or a list of strings (joined
+  * A job sources data through staged inputs, a source command, or both.
+    It declares at least one sink. `outputs` is the original name for `sinks`.
+    An optional `sink_manifest` names a declared SHA256SUMS file.
+  * `setup`, `source`, `run`, `verify` may be a string or a list of strings (joined
     with newlines) so multi-line shell reads well in JSON.
   * Template variables: TEMPLATE_VARS (`workdir`, `data`, `out`, `cache`,
     `podrun`, `run_id`) plus the keys of `vars`. They are substituted in
-    `setup`, `run`, `verify`, `outputs[].src`, `outputs[].ref` and `env`
+    `setup`, `source`, `run`, `verify`, `sinks[].src`, `sinks[].ref` and `env`
     values. A `{name}` outside that set is a JobSpecError at load time,
     never a KeyError at run time. `{{` and `}}` are literal braces.
   * The same values are also exported to the instance as env vars
@@ -61,7 +64,7 @@ TEMPLATE_VARS = ("workdir", "data", "out", "cache", "podrun", "run_id")
 _MODES = ("attached", "detached")
 _TOP_KEYS = {
     "name", "mode", "code", "inputs", "outputs", "setup", "run", "verify",
-    "env", "vars", "checkpoint_every", "watchdog", "machine",
+    "env", "vars", "checkpoint_every", "watchdog", "machine", "source", "sinks", "sink_manifest",
 }
 _MACHINE_KEYS = {f.name for f in dataclasses.fields(MachineReq)}
 _WATCHDOG_KEYS = {f.name for f in dataclasses.fields(Watchdog)}
@@ -145,7 +148,8 @@ def _str_map(value: Any, field: str) -> Dict[str, str]:
 # ---------------------------------------------------------------- loading
 
 
-def load_job(path: Union[str, Path], *, check_code_dir: bool = True) -> JobSpec:
+def load_job(path: Union[str, Path], *, check_code_dir: bool = True,
+             require_source: bool = True) -> JobSpec:
     path = Path(path).expanduser()
     try:
         raw = json.loads(path.read_text())
@@ -155,10 +159,11 @@ def load_job(path: Union[str, Path], *, check_code_dir: bool = True) -> JobSpec:
         raise JobSpecError(f"{path}: not valid JSON: {exc}") from exc
     if not isinstance(raw, dict):
         raise JobSpecError(f"{path}: top level must be an object")
-    return parse_job(raw, check_code_dir=check_code_dir, source=str(path))
+    return parse_job(raw, check_code_dir=check_code_dir, source=str(path), require_source=require_source)
 
 
-def parse_job(raw: Dict[str, Any], *, check_code_dir: bool = True, source: str = "<job>") -> JobSpec:
+def parse_job(raw: Dict[str, Any], *, check_code_dir: bool = True, source: str = "<job>",
+              require_source: bool = True) -> JobSpec:
     d = _strip_comments(raw)
 
     unknown = sorted(set(d) - _TOP_KEYS)
@@ -191,11 +196,13 @@ def parse_job(raw: Dict[str, Any], *, check_code_dir: bool = True, source: str =
     allowed = set(TEMPLATE_VARS) | set(vars_)
 
     setup = _cmd(d.get("setup"), "setup", required=False) or ""
+    source_cmd = _cmd(d.get("source"), "source", required="source" in d) or ""
     run = _cmd(d.get("run"), "run", required=True) or ""
     verify = _cmd(d.get("verify"), "verify", required=False)
     if verify is not None and not verify.strip():
         verify = None
     check_template(setup, allowed, "setup")
+    check_template(source_cmd, allowed, "source")
     check_template(run, allowed, "run")
     if verify is not None:
         check_template(verify, allowed, "verify")
@@ -216,16 +223,29 @@ def parse_job(raw: Dict[str, Any], *, check_code_dir: bool = True, source: str =
         inputs.append(Input(ref=item["ref"], dest=dest,
                             excludes=tuple(str(x) for x in (item.get("excludes") or ()))))
 
+    if require_source and not inputs and not source_cmd:
+        raise JobSpecError(f"{source}: declare a source command or at least one staged input")
+    if "sinks" in d and "outputs" in d:
+        raise JobSpecError(f"{source}: use only one of 'sinks' and 'outputs'")
+    sink_key = "outputs" if "outputs" in d else "sinks"
+    sinks = d.get(sink_key)
+    if not isinstance(sinks, list) or not sinks:
+        raise JobSpecError(f"{source}: declare at least one sink in '{sink_key}'")
     outputs: List[Output] = []
-    for i, item in enumerate(d.get("outputs") or []):
-        item = _require_dict(item, f"outputs[{i}]")
+    for i, item in enumerate(sinks):
+        field = f"{sink_key}[{i}]"
+        item = _require_dict(item, field)
         src = item.get("src")
-        if not isinstance(src, str) or not src:
-            raise JobSpecError(f"{source}: outputs[{i}].src is required")
+        if not isinstance(src, str) or not src.strip():
+            raise JobSpecError(f"{source}: {field}.src is required")
         ref = str(item.get("ref") or "")
-        check_template(src, allowed, f"outputs[{i}].src")
-        check_template(ref, allowed, f"outputs[{i}].ref")
+        check_template(src, allowed, f"{field}.src")
+        check_template(ref, allowed, f"{field}.ref")
         outputs.append(Output(src=src, ref=ref))
+
+    manifest = d.get("sink_manifest")
+    if manifest is not None and manifest not in [o.src for o in outputs]:
+        raise JobSpecError(f"{source}: sink_manifest must name a declared sink")
 
     ce = d.get("checkpoint_every")
     if ce is not None and (isinstance(ce, bool) or not isinstance(ce, int) or ce <= 0):
@@ -257,7 +277,7 @@ def parse_job(raw: Dict[str, Any], *, check_code_dir: bool = True, source: str =
         name=name, code_local=code_local, code_excludes=code_excludes,
         inputs=inputs, outputs=outputs, setup=setup, run=run, verify=verify,
         mode=mode, env=env, vars=vars_, checkpoint_every=ce,
-        watchdog=watchdog, machine=machine,
+        watchdog=watchdog, machine=machine, source=source_cmd, sink_manifest=manifest,
     )
 
 
@@ -289,12 +309,21 @@ def render_job(job: JobSpec, layout: Layout, run_id: str) -> JobSpec:
     def r(t: str) -> str:
         return render(t, layout, run_id, v)
 
+    outputs = [Output(src=r(o.src), ref=r(o.ref)) for o in job.outputs]
+    if job.sink_manifest:
+        paths = [Path(o.src) for o in outputs]
+        if any(not p.parts or p.is_absolute() or ".." in p.parts for p in paths):
+            raise JobSpecError("checksummed sink paths must be relative to the output directory")
+        if len(set(paths)) != len(paths):
+            raise JobSpecError("each checksummed sink must have a distinct path")
     return dataclasses.replace(
         job,
         setup=r(job.setup),
+        source=r(job.source),
+        sink_manifest=r(job.sink_manifest) if job.sink_manifest else None,
         run=r(job.run),
         verify=r(job.verify) if job.verify is not None else None,
-        outputs=[Output(src=r(o.src), ref=r(o.ref)) for o in job.outputs],
+        outputs=outputs,
         env={k: r(val) for k, val in job.env.items()},
         inputs=list(job.inputs),
         vars=dict(job.vars),
@@ -319,6 +348,7 @@ def default_layout(job_name: str, root: str = "/workspace") -> Layout:
 def iter_templates(job: JobSpec) -> Iterable[str]:
     """Every template string in a spec (for tools that want to lint them)."""
     yield job.setup
+    yield job.source
     yield job.run
     if job.verify is not None:
         yield job.verify

@@ -1,5 +1,41 @@
 # Execution model
 
+## Disposable job contract
+
+Under the [storage decision](../CLOUD_GPU_STORAGE_DECISION.md), one job owns
+one disposable GPU for **source → run → sink → terminate**. The CLI enforces
+the source and sink declarations and supports checking downloaded sinks
+against a SHA-256 manifest. Recovery of partial work and watchdog coverage
+for attached jobs remain design targets.
+
+- **Before renting**, require an explicit data source, a run command, and at
+  least one sink. A source describes how to obtain the data. Each sink
+  names an artifact and where its durable copy will live.
+- **Source** the data onto the attached disk and check it before launching
+  the workload. For an image index, this could mean downloading the
+  dataset on the Pod and checking the files against its manifest.
+- **Run** the workload. **Sink** the declared artifacts, such as the index
+  and metrics, and verify each copy at its destination. After an error,
+  attempt to save available artifacts within the remaining time. A missing
+  required sink makes the job unsuccessful.
+- **Terminate** immediately once the sinks are verified, or after bounded
+  recovery on failure. Report a termination failure with the machine ID.
+
+Reuse the existing per-run heartbeat file and an independent watchdog on
+the Pod. Arm it before sourcing. Refresh the heartbeat when a download
+advances, a compute batch completes, or a sink transfers data. Size the idle
+timeout for the longest expected interval between progress updates. On expiry,
+the watchdog requests termination even if the laptop has disconnected.
+A separate maximum lifetime, measured from acquisition, bounds a job that
+keeps sending heartbeats. Expiry can discard unfinished sinks.
+
+The on-Pod watchdog needs permission to terminate its machine and starts
+only after the Pod can execute it. A failure during provisioning, loss of
+the watchdog, or a provider outage can still leave a billable machine.
+The existing ownership tags and `orphans` command support recovery.
+
+## Earlier execution model
+
 How a job runs end to end, once podrun is generalised past the single
 hard-coded Decimate embedding step.
 

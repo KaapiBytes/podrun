@@ -17,6 +17,46 @@ Separate from the `decimate` repo on purpose — nothing here is imported by
 Decimate, and Decimate is not imported by this. A job points at a checkout by
 path (`code.local`).
 
+## Storage for occasional GPU runs
+
+The default for large image and video jobs is a disposable GPU Pod with a
+machine-attached volume. Size `machine.volume_gb` for the peak working set.
+Have the Pod download the dataset from its original source, index or train
+on the attached disk, and export the manifest, results, and checkpoints.
+Verify the exported copies before terminating the Pod. Termination deletes
+the attached volume. The [storage decision](CLOUD_GPU_STORAGE_DECISION.md)
+records when to reconsider persistent storage.
+
+Declare a remote `source` command or staged `inputs`, and at least one
+file in `sinks` (the older spelling is `outputs`). Move dataset downloads
+from legacy `setup` commands into `source`. The runner executes setup,
+source, workload, and remote verification in order. For destination
+verification, declare a standard SHA256SUMS file as a sink and set
+`sink_manifest` to its path. Entries are relative to the manifest and
+must cover every other sink. With the SSH store, podrun checks the downloaded
+files before release and retries a failed transfer once.
+
+### Index COCO val2017 with Decimate
+
+`jobs/index_coco_val2017.json` runs the OWLv2 indexer from the working
+checkout at `~/code/decimate/poc`. It downloads the COCO images,
+annotations, and pinned model onto the Pod, runs `prepare_coco.py`, then
+indexes all 5,000 images with `owl_embed.py run --device cuda --dataset coco_val`.
+The job requests one RTX 3090 and a 50 GB attached volume.
+
+```bash
+python3 run.py run index_coco_val2017 --provider runpod --store ssh --dry-run
+python3 run.py run index_coco_val2017 --provider runpod --store ssh
+```
+
+The second command prompts before renting. Keep the CLI connected through
+the return transfer. The five arrays require 18.94 GB on the laptop.
+The SSH store writes them under `<local_out>/<run_id>/cache/p3-match/owlv2-coco_val/`
+alongside `<run_id>/bench/coco_val/`, the index log, and checksums. The
+COCO JPEGs and thumbnails can be regenerated from the source archives.
+The attached session releases the machine on exit. The independent heartbeat
+watchdog currently runs only in detached mode.
+
 ## Why this exists
 
 A rented GPU bills for as long as it exists, and the ways to forget one are
@@ -139,7 +179,7 @@ A job is JSON, no Python (INV-13). `jobs/embed_cifar.json` is the real one;
 }
 ```
 
-- Keys starting with `_` are comments. `setup`/`run`/`verify` may be a string
+- Keys starting with `_` are comments. `setup`/`source`/`run`/`verify` may be a string
   or a list of lines.
 - **Template variables** — `{workdir}` `{data}` `{out}` `{cache}` `{podrun}`
   `{run_id}` plus the keys of `vars` — are substituted in the commands,

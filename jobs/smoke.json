@@ -27,6 +27,7 @@
   "code": { "local": ".", "excludes": ["docs", "jobs"] },
 
   "inputs": [],
+  "source": "python3 -VV > \"$PODRUN_DATA/python-version.txt\"",
 
   "outputs": [
     { "_note": "Small JSON written by the run step; proves collect works.",
@@ -50,6 +51,7 @@
     "    run_id=os.environ.get('PODRUN_RUN_ID'),",
     "    host=socket.gethostname(),",
     "    python=platform.python_version(),",
+    "    python_build=open(os.path.join(os.environ['PODRUN_DATA'], 'python-version.txt')).read().strip(),",
     "    workdir=os.environ.get('PODRUN_WORKDIR'),",
     ")",
     "try:",

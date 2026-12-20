@@ -177,7 +177,7 @@ class FakeRemote:
     def _classify(script: str) -> str:
         for needle, label in (("--- watchdog ---", "watchdog"), ("--- verify:", "verify"),
                               ("--- save outputs ---", "save"), ("--- python / torch ---", "setup"),
-                              ("--- run:", "run"), ("--- launch detached:", "run"),
+                              ("--- source:", "source"), ("--- run:", "run"), ("--- launch detached:", "run"),
                               ("---PODRUN-PROBE---", "probe")):
             if needle in script:
                 return label
@@ -478,6 +478,76 @@ def test_attached_failure_still_releases():
         assert h.provider.released == ["m1"], "INV-6: release on exception"
         assert "verify" not in h.events and "collect" not in h.events
         assert _state_rows() == []
+
+
+def test_source_failure_prevents_workload_and_releases():
+    with Harness(fail_on="source") as h:
+        spec = json.loads(h.job_path.read_text())
+        spec.update(source="false", inputs=[])
+        h.job_path.write_text(json.dumps(spec))
+        assert h.run().code == 1
+        assert h.events[-3:] == ["setup", "source", "release"]
+        assert "run" not in h.events
+
+
+def test_checksum_failure_retries_then_releases_without_publishing():
+    with Harness() as h:
+        spec = json.loads(h.job_path.read_text())
+        spec.pop("outputs")
+        spec.update(sinks=[{"src": "weights"}, {"src": "SHA256SUMS"}], sink_manifest="SHA256SUMS")
+        h.job_path.write_text(json.dumps(spec))
+
+        def corrupt_download(remote, outputs, layout, run_id, local_dir):
+            h.events.append("collect")
+            (local_dir / "weights").write_bytes(b"partial")
+            (local_dir / "SHA256SUMS").write_text("0" * 64 + "  weights\n")
+            return [local_dir / o.src for o in outputs]
+
+        h.store.collect = corrupt_download
+        res = h.run()
+        assert res.code == 1 and "SHA-256 mismatch" in res.err
+        assert h.events[-3:] == ["collect", "collect", "release"]
+        assert list(h.local_out.iterdir()) == []
+
+
+def test_verified_sinks_published_before_release():
+    import hashlib
+    with Harness() as h:
+        spec = json.loads(h.job_path.read_text())
+        spec.pop("outputs")
+        spec.update(sinks=[{"src": "index/weights"}, {"src": "index/SHA256SUMS"}],
+                    sink_manifest="index/SHA256SUMS")
+        h.job_path.write_text(json.dumps(spec))
+
+        def download(remote, outputs, layout, run_id, local_dir):
+            h.events.append("collect")
+            (local_dir / "index").mkdir()
+            (local_dir / "index/weights").write_bytes(b"result")
+            checksum = hashlib.sha256(b"result").hexdigest()
+            (local_dir / "index/SHA256SUMS").write_text(checksum + "  weights\n")
+            return [local_dir / o.src for o in outputs]
+
+        release = h.provider.release
+        def release_after_verification(machine_id):
+            assert (h.local_out / "index/weights").read_bytes() == b"result"
+            assert (h.local_out / "index/SHA256SUMS").is_file()
+            release(machine_id)
+
+        h.store.collect = download
+        h.provider.release = release_after_verification
+        res = h.run()
+        assert res.code == 0, res.text
+        assert h.events[-2:] == ["collect", "release"]
+        assert "Verified SHA-256" in res.out
+
+
+def test_release_failure_never_reports_success():
+    with Harness() as h:
+        def unavailable(machine_id):
+            raise ProviderError(503, "unavailable")
+        h.provider.release = unavailable
+        res = h.run()
+        assert res.code == 1 and "termination" in res.err and "Done in" not in res.out
 
 
 def test_keep_alive_is_the_only_opt_out_and_prints_the_kill_command():

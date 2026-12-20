@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .core import state
 from .core.jobspec import JobSpecError, default_layout, load_job, render_job
 from .core.scripts import (RUN_LOG_FILE, build_run_script, build_save_script,
-                           build_setup_script, build_status_probe_script,
+                           build_setup_script, build_source_script, build_status_probe_script,
                            build_verify_script, build_watchdog_script,
                            env_prelude, parse_status_probe)
 from .core.session import (KILL_COMMAND, AttachedSession, DetachedSession,
@@ -37,7 +37,7 @@ from .core.transport import Remote, RemoteError, identity_blockers
 from .core.types import (Endpoint, Input, JobSpec, Layout, MachineReq, Phase,
                          RunRecord)
 from .providers import NotFound, Provider, ProviderError, get_provider, provider_names
-from .stores import Store, StoreError, get_store
+from .stores import Store, StoreError, get_store, verify_sink_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "config.json"
@@ -302,9 +302,11 @@ def _print_plan(*, job: JobSpec, rendered: JobSpec, req: MachineReq, layout: Lay
     for i in rendered.inputs:
         note = f"  (excluding {', '.join(i.excludes)})" if i.excludes else ""
         print(f"                 {i.ref}  ->  {i.dest}{note}")
+    if rendered.source:
+        print("  source       on-instance command after setup, before run")
     if rendered.outputs:
         dest = local_out if store.save_cmd(layout, rendered.outputs, run_id) is None else f"{store.name} store, then {local_out}"
-        print(f"  outputs      {len(rendered.outputs)} file(s)  ->  {dest}")
+        print(f"  sinks        {len(rendered.outputs)} file(s)  ->  {dest}")
         for o in rendered.outputs:
             print(f"                 {o.src}")
     else:
@@ -328,6 +330,39 @@ def _confirm() -> bool:
 
 
 # ---------------------------------------------------------------- run / resume
+
+
+def _collect(store: Store, remote: Optional[Remote], job: JobSpec, layout: Layout,
+             run_id: str, local_out: Path) -> List[Path]:
+    if not job.sink_manifest:
+        return store.collect(remote, job.outputs, layout, run_id, local_out)
+
+    # Keep partial downloads out of the result directory. Publish the manifest
+    # last so a consumer can use it to verify the complete set.
+    local_out.mkdir(parents=True, exist_ok=True)
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory(dir=local_out, prefix=".podrun-") as tmp:
+            staging = Path(tmp)
+            try:
+                store.collect(remote, job.outputs, layout, run_id, staging)
+                files = [staging / o.src for o in job.outputs]
+                root = staging.resolve()
+                for path in files:
+                    if not path.is_file() or path.resolve() != root / path.relative_to(staging):
+                        raise StoreError(f"expected a downloaded regular file: {path.relative_to(staging)}")
+                manifest = staging / job.sink_manifest
+                verify_sink_manifest(manifest, files)
+            except (RemoteError, StoreError, OSError) as exc:
+                if attempt:
+                    raise CliError(f"sink transfer failed twice: {exc}") from exc
+                _log(f"Sink transfer failed: {exc}. Retrying once.")
+                continue
+            for path in sorted(files, key=lambda p: p == manifest):
+                target = local_out / path.relative_to(staging)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                path.replace(target)
+            _log(f"Verified SHA-256 for {len(files) - 1} downloaded sink files.")
+            return [local_out / o.src for o in job.outputs]
 
 
 def _execute(args, cfg: dict, job: JobSpec, job_path: Path, *, run_id: Optional[str],
@@ -430,6 +465,8 @@ def _execute(args, cfg: dict, job: JobSpec, job_path: Path, *, run_id: Optional[
         print()
 
         remote.run(build_setup_script(rendered, layout, run_id, store.setup_cmd()))
+        if rendered.source:
+            remote.run(build_source_script(rendered, layout, run_id))
         print()
         remote.run(build_run_script(rendered, layout, run_id, detached=detached))
         print()
@@ -452,7 +489,7 @@ def _execute(args, cfg: dict, job: JobSpec, job_path: Path, *, run_id: Optional[
                 print()
             else:
                 # INV-17: the ssh store pulls outputs while the machine exists.
-                results = store.collect(remote, rendered.outputs, layout, run_id, local_out)
+                results = _collect(store, remote, rendered, layout, run_id, local_out)
                 print()
 
     if detached:
@@ -467,10 +504,12 @@ def _execute(args, cfg: dict, job: JobSpec, job_path: Path, *, run_id: Optional[
         print(f"  kill:    {KILL_COMMAND.format(machine_id=machine.id)}")
         return 0
 
-    # Machine released, billing stopped. A store with an instance-side save
-    # has the outputs somewhere durable; pull them at leisure now.
+    if session.released is False:
+        raise CliError(f"Could not confirm termination of {machine.id} on {provider.name}.")
+
+    # A store with an instance-side save can deliver after release.
     if save_cmd is not None:
-        results = store.collect(None, rendered.outputs, layout, run_id, local_out)
+        results = _collect(store, None, rendered, layout, run_id, local_out)
 
     elapsed = time.time() - started
     print(f"\nDone in {elapsed / 60:.1f} min.")
@@ -688,7 +727,8 @@ def cmd_fetch(args, cfg: dict) -> int:
     rec = _record(args.run_id)
     store_name = _store_name(args, cfg, rec.store)
     store = _store(cfg, store_name)
-    job = load_job(_job_path_from_record(rec), check_code_dir=False)
+    # Older completed jobs may have sourced their dataset inside setup.
+    job = load_job(_job_path_from_record(rec), check_code_dir=False, require_source=False)
     layout = _layout_from_record(cfg, rec)
     rendered = render_job(job, layout, rec.run_id)
     local_out = _local_out(cfg, store_name, rec.run_id)
@@ -707,7 +747,7 @@ def cmd_fetch(args, cfg: dict) -> int:
             raise CliError(f"machine {rec.machine_id} is {machine.status} with no ssh endpoint; cannot fetch yet.")
         remote = _remote_for(cfg, ep)
 
-    results = store.collect(remote, rendered.outputs, layout, rec.run_id, local_out)
+    results = _collect(store, remote, rendered, layout, rec.run_id, local_out)
     for p in results:
         if p.exists():
             print(f"  {p}  ({p.stat().st_size / 1e6:.1f} MB)")

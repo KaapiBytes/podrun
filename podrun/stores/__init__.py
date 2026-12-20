@@ -17,6 +17,8 @@ likes.
 
 from __future__ import annotations
 
+import hashlib
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Protocol, runtime_checkable
 
@@ -26,6 +28,31 @@ from ..core.types import Input, Layout, Output
 
 class StoreError(RuntimeError):
     pass
+
+
+def verify_sink_manifest(manifest: Path, files: List[Path]) -> None:
+    """Check every declared payload at its destination, reading large arrays in chunks."""
+    pending = set(files) - {manifest}
+    try:
+        for line in manifest.read_text().splitlines():
+            entry = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
+            if not entry:
+                raise StoreError(f"invalid SHA-256 entry in {manifest}: {line!r}")
+            relative = Path(entry[2])
+            path = manifest.parent / relative
+            if relative.is_absolute() or ".." in relative.parts or path not in pending:
+                raise StoreError(f"unexpected or duplicate sink in {manifest}: {relative}")
+            digest = hashlib.sha256()
+            with path.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != entry[1]:
+                raise StoreError(f"SHA-256 mismatch for downloaded sink: {path}")
+            pending.remove(path)
+    except (OSError, UnicodeError) as exc:
+        raise StoreError(f"could not verify sinks using {manifest}: {exc}") from exc
+    if pending:
+        raise StoreError(f"missing checksum for sink: {min(pending)}")
 
 
 @runtime_checkable
